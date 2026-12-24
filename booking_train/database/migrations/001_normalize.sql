@@ -1,0 +1,24 @@
+-- SQLite migration from the delivered flat raw_orders snapshot.
+PRAGMA foreign_keys=ON;
+BEGIN;
+CREATE TABLE users(user_id INTEGER PRIMARY KEY,full_name TEXT NOT NULL,phone TEXT UNIQUE,email TEXT UNIQUE,login TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL,role TEXT NOT NULL CHECK(role IN('admin','manager','user')));
+CREATE TABLE stations(station_id INTEGER PRIMARY KEY,name TEXT NOT NULL UNIQUE);
+CREATE TABLE routes(route_id INTEGER PRIMARY KEY,origin_station_id INTEGER NOT NULL REFERENCES stations,destination_station_id INTEGER NOT NULL REFERENCES stations,CHECK(origin_station_id<>destination_station_id),UNIQUE(origin_station_id,destination_station_id));
+CREATE TABLE carriers(carrier_id INTEGER PRIMARY KEY,name TEXT NOT NULL UNIQUE);
+CREATE TABLE train_types(train_type_id INTEGER PRIMARY KEY,name TEXT NOT NULL UNIQUE);
+CREATE TABLE trips(trip_id INTEGER PRIMARY KEY,train_number TEXT NOT NULL,route_id INTEGER NOT NULL REFERENCES routes,carrier_id INTEGER NOT NULL REFERENCES carriers,train_type_id INTEGER NOT NULL REFERENCES train_types,departure TEXT NOT NULL,arrival TEXT NOT NULL,price NUMERIC NOT NULL CHECK(price>0),available_seats INTEGER NOT NULL CHECK(available_seats>=0),seat_type TEXT NOT NULL);
+CREATE TABLE carts(cart_id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL UNIQUE REFERENCES users ON DELETE CASCADE,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE cart_items(cart_id INTEGER NOT NULL REFERENCES carts ON DELETE CASCADE,trip_id INTEGER NOT NULL REFERENCES trips,quantity INTEGER NOT NULL CHECK(quantity>0),PRIMARY KEY(cart_id,trip_id));
+CREATE TABLE orders(order_id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users,status TEXT NOT NULL CHECK(status IN('Новый','Оплачен','Выполнен','Отменён')),created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,total NUMERIC NOT NULL);
+CREATE TABLE order_items(order_item_id INTEGER PRIMARY KEY,order_id INTEGER NOT NULL REFERENCES orders ON DELETE CASCADE,trip_id INTEGER NOT NULL REFERENCES trips,quantity INTEGER NOT NULL CHECK(quantity>0),unit_price NUMERIC NOT NULL,seat_type TEXT NOT NULL);
+CREATE TEMP TABLE map_users AS SELECT DISTINCT customer_name,phone,email FROM raw_orders;
+INSERT INTO users(user_id,full_name,phone,email,login,password_hash,role) SELECT row_number() OVER(ORDER BY email),customer_name,phone,email,email,'DEMO-RESET-ON-PRODUCTION','user' FROM map_users;
+INSERT INTO stations(name) SELECT origin FROM raw_orders UNION SELECT destination FROM raw_orders;
+INSERT INTO routes(origin_station_id,destination_station_id) SELECT DISTINCT a.station_id,b.station_id FROM raw_orders r JOIN stations a ON a.name=r.origin JOIN stations b ON b.name=r.destination;
+INSERT INTO carriers(name) SELECT DISTINCT carrier FROM raw_orders;
+INSERT INTO train_types(name) SELECT DISTINCT train_type FROM raw_orders;
+INSERT INTO trips(train_number,route_id,carrier_id,train_type_id,departure,arrival,price,available_seats,seat_type) SELECT DISTINCT r.train_number,rt.route_id,c.carrier_id,tt.train_type_id,r.departure,r.arrival,r.ticket_price,50,r.seat_type FROM raw_orders r JOIN stations a ON a.name=r.origin JOIN stations b ON b.name=r.destination JOIN routes rt ON rt.origin_station_id=a.station_id AND rt.destination_station_id=b.station_id JOIN carriers c ON c.name=r.carrier JOIN train_types tt ON tt.name=r.train_type;
+INSERT INTO carts(user_id) SELECT user_id FROM users;
+INSERT INTO orders(order_id,user_id,status,total) SELECT r.order_id,u.user_id,r.status,r.order_total FROM raw_orders r JOIN users u ON u.email=r.email;
+INSERT INTO order_items(order_id,trip_id,quantity,unit_price,seat_type) SELECT r.order_id,t.trip_id,r.quantity,r.ticket_price,r.seat_type FROM raw_orders r JOIN stations a ON a.name=r.origin JOIN stations b ON b.name=r.destination JOIN routes rt ON rt.origin_station_id=a.station_id AND rt.destination_station_id=b.station_id JOIN trips t ON t.train_number=r.train_number AND t.route_id=rt.route_id AND t.departure=r.departure;
+COMMIT;
